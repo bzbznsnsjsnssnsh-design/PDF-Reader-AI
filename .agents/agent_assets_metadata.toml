@@ -6,3 +6,9 @@ id = "oYJsZbggVQgpoKnagyTYD"
 uri = "file://test_manga_video.mp4"
 type = "video"
 title = "فيديو تجريبي - MangaOnyx (19 صفحة)"
+
+[[outputs]]
+id = "Iiin2SM47e1DYt2ukAj7T"
+uri = "file://عودة_الإمبراطور_الشيطاني-_سقوط_طائفة_الس.mp4"
+type = "video"
+title = "عودة الإمبراطور الشيطاني - فيديو كامل بصوت هدى (Gemini)"
