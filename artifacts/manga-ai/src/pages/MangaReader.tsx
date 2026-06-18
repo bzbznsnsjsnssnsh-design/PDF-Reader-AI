@@ -26,56 +26,35 @@ function parseCookies(text: string): { psid: string; psidts: string } {
   return { psid, psidts };
 }
 
-interface ScriptPage {
-  page: number;
-  narration: string;
-  duration: number;
-}
-
-interface MangaScript {
-  title: string;
-  script: ScriptPage[];
-}
-
+interface ScriptPage { page: number; narration: string; duration: number; }
+interface MangaScript { title: string; script: ScriptPage[]; }
 type State = "idle" | "extracting" | "analyzing" | "done" | "error";
-type Mode = "summary" | "page-by-page";
+type Mode = "page-by-page" | "summary";
 
-const ARABIC_VOICE_PRIORITIES = [
-  "Microsoft Hoda",
-  "Microsoft Naayf",
-  "Microsoft Zariyah",
-  "Microsoft Tamar",
-  "Microsoft Salma",
-  "Microsoft Maged",
-  "Arabic",
-  "ar-SA",
-  "ar-EG",
-  "ar",
+const ARABIC_VOICE_OPTIONS = [
+  { key: "هدى (أنثى - السعودية)", label: "هدى - أنثى 🇸🇦" },
+  { key: "حامد (ذكر - السعودية)", label: "حامد - ذكر 🇸🇦" },
+  { key: "سلمى (أنثى - مصر)", label: "سلمى - أنثى 🇪🇬" },
+  { key: "شاكر (ذكر - مصر)", label: "شاكر - ذكر 🇪🇬" },
 ];
 
-function getArabicVoices(): SpeechSynthesisVoice[] {
+const ARABIC_EDGE_VOICE_MAP: Record<string, string> = {
+  "هدى (أنثى - السعودية)": "ar-SA-ZariyahNeural",
+  "حامد (ذكر - السعودية)": "ar-SA-HamedNeural",
+  "سلمى (أنثى - مصر)": "ar-EG-SalmaNeural",
+  "شاكر (ذكر - مصر)": "ar-EG-ShakirNeural",
+};
+
+function getBrowserVoice(edgeVoiceKey: string): SpeechSynthesisVoice | null {
   const all = window.speechSynthesis.getVoices();
-  return all.filter((v) => v.lang.startsWith("ar") || v.name.toLowerCase().includes("arab"));
-}
-
-function getMicrosoftArabicVoices(): SpeechSynthesisVoice[] {
-  return getArabicVoices().filter((v) => v.name.startsWith("Microsoft"));
-}
-
-function getAllArabicVoicesOrdered(): SpeechSynthesisVoice[] {
-  const ms = getMicrosoftArabicVoices();
-  const others = getArabicVoices().filter((v) => !v.name.startsWith("Microsoft"));
-  return [...ms, ...others];
-}
-
-function getDefaultArabicVoice(): SpeechSynthesisVoice | null {
-  const voices = getAllArabicVoicesOrdered();
-  if (voices.length === 0) return null;
-  for (const priority of ARABIC_VOICE_PRIORITIES) {
-    const found = voices.find((v) => v.name.includes(priority) || v.lang.includes(priority));
-    if (found) return found;
-  }
-  return voices[0];
+  const edgeName = ARABIC_EDGE_VOICE_MAP[edgeVoiceKey] ?? "";
+  const shortName = edgeName.replace("Neural", "").replace("ar-SA-", "").replace("ar-EG-", "");
+  return (
+    all.find((v) => v.name.includes(edgeName)) ??
+    all.find((v) => v.name.toLowerCase().includes(shortName.toLowerCase())) ??
+    all.find((v) => v.lang.startsWith("ar")) ??
+    null
+  );
 }
 
 export default function MangaReader() {
@@ -85,24 +64,24 @@ export default function MangaReader() {
   const [script, setScript] = useState<MangaScript | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [pageCount, setPageCount] = useState(0);
-  const [thumbnails, setThumbnails] = useState<string[]>([]);
   const [allThumbs, setAllThumbs] = useState<string[]>([]);
+  const [allImages, setAllImages] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [language, setLanguage] = useState<"en" | "ar">("ar");
   const [speaking, setSpeaking] = useState(false);
   const [isAutoPlaying, setIsAutoPlaying] = useState(false);
+  const [videoLoading, setVideoLoading] = useState(false);
+  const [videoProgress, setVideoProgress] = useState("");
   const [showCookiePanel, setShowCookiePanel] = useState(false);
   const [cookieText, setCookieText] = useState("");
   const [psid, setPsid] = useState(() => localStorage.getItem(LS_PSID) ?? "");
   const [psidts, setPsidts] = useState(() => localStorage.getItem(LS_PSIDTS) ?? "");
   const [cookieSaved, setCookieSaved] = useState(false);
   const [serverHasCookies, setServerHasCookies] = useState<boolean | null>(null);
-  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [selectedVoiceName, setSelectedVoiceName] = useState(() => localStorage.getItem(LS_VOICE) ?? "");
+  const [selectedVoice, setSelectedVoice] = useState(() => localStorage.getItem(LS_VOICE) ?? ARABIC_VOICE_OPTIONS[0].key);
   const [extractProgress, setExtractProgress] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const autoPlayRef = useRef(false);
-  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
 
   useEffect(() => {
     fetch(`${API}/manga/cookie-status`)
@@ -112,26 +91,8 @@ export default function MangaReader() {
   }, []);
 
   useEffect(() => {
-    if (serverHasCookies === false && !psid) {
-      setShowCookiePanel(true);
-    }
+    if (serverHasCookies === false && !psid) setShowCookiePanel(true);
   }, [serverHasCookies, psid]);
-
-  useEffect(() => {
-    const loadVoices = () => {
-      const arabic = getAllArabicVoicesOrdered();
-      setAvailableVoices(arabic);
-      if (!selectedVoiceName && arabic.length > 0) {
-        const def = getDefaultArabicVoice();
-        if (def) setSelectedVoiceName(def.name);
-      }
-    };
-    loadVoices();
-    window.speechSynthesis.onvoiceschanged = loadVoices;
-    setTimeout(loadVoices, 500);
-    setTimeout(loadVoices, 1500);
-    return () => { window.speechSynthesis.onvoiceschanged = null; };
-  }, []);
 
   const cookiesReady = psid || serverHasCookies === true;
 
@@ -142,27 +103,14 @@ export default function MangaReader() {
     if (!finalPsid) return;
     localStorage.setItem(LS_PSID, finalPsid);
     localStorage.setItem(LS_PSIDTS, finalPsidts);
-    setPsid(finalPsid);
-    setPsidts(finalPsidts);
-    setCookieSaved(true);
+    setPsid(finalPsid); setPsidts(finalPsidts); setCookieSaved(true);
     setTimeout(() => { setCookieSaved(false); setShowCookiePanel(false); }, 1500);
   };
-
   const deleteCookies = () => {
-    localStorage.removeItem(LS_PSID);
-    localStorage.removeItem(LS_PSIDTS);
+    localStorage.removeItem(LS_PSID); localStorage.removeItem(LS_PSIDTS);
     setPsid(""); setPsidts(""); setCookieText(""); setCookieSaved(false);
   };
-
-  const selectVoice = (name: string) => {
-    setSelectedVoiceName(name);
-    localStorage.setItem(LS_VOICE, name);
-  };
-
-  const getVoice = (): SpeechSynthesisVoice | null => {
-    const all = window.speechSynthesis.getVoices();
-    return all.find((v) => v.name === selectedVoiceName) ?? getDefaultArabicVoice();
-  };
+  const selectVoice = (key: string) => { setSelectedVoice(key); localStorage.setItem(LS_VOICE, key); };
 
   const extractPages = async (file: File): Promise<{ images: string[]; thumbs: string[] }> => {
     const arrayBuffer = await file.arrayBuffer();
@@ -177,11 +125,10 @@ export default function MangaReader() {
       const scale = Math.min(512 / viewport.width, 512 / viewport.height, 1);
       const scaled = page.getViewport({ scale });
       const canvas = document.createElement("canvas");
-      canvas.width = scaled.width;
-      canvas.height = scaled.height;
+      canvas.width = scaled.width; canvas.height = scaled.height;
       const ctx = canvas.getContext("2d")!;
       await page.render({ canvasContext: ctx, viewport: scaled }).promise;
-      const dataUrl = canvas.toDataURL("image/png");
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
       images.push(dataUrl.split(",")[1]);
       thumbs.push(dataUrl);
     }
@@ -189,37 +136,28 @@ export default function MangaReader() {
   };
 
   const stopSpeech = () => {
-    autoPlayRef.current = false;
-    setIsAutoPlaying(false);
-    window.speechSynthesis.cancel();
-    setSpeaking(false);
-    utteranceRef.current = null;
+    autoPlayRef.current = false; setIsAutoPlaying(false);
+    window.speechSynthesis.cancel(); setSpeaking(false);
   };
 
-  const speakText = (text: string, lang: string): Promise<void> => {
+  const speakText = (text: string): Promise<void> => {
     return new Promise((resolve) => {
       window.speechSynthesis.cancel();
       const utt = new SpeechSynthesisUtterance(text);
-      utt.lang = lang;
+      utt.lang = language === "ar" ? "ar-SA" : "en-US";
       utt.rate = 0.88;
-      utt.pitch = 1.0;
-      if (lang.startsWith("ar")) {
-        const voice = getVoice();
-        if (voice) utt.voice = voice;
+      if (language === "ar") {
+        const v = getBrowserVoice(selectedVoice);
+        if (v) utt.voice = v;
       }
-      utteranceRef.current = utt;
-      utt.onend = () => { setSpeaking(false); resolve(); };
-      utt.onerror = () => { setSpeaking(false); resolve(); };
-      setSpeaking(true);
-      window.speechSynthesis.speak(utt);
-
       const keepAlive = setInterval(() => {
         if (!window.speechSynthesis.speaking) { clearInterval(keepAlive); return; }
-        window.speechSynthesis.pause();
-        window.speechSynthesis.resume();
+        window.speechSynthesis.pause(); window.speechSynthesis.resume();
       }, 10000);
       utt.onend = () => { clearInterval(keepAlive); setSpeaking(false); resolve(); };
       utt.onerror = () => { clearInterval(keepAlive); setSpeaking(false); resolve(); };
+      setSpeaking(true);
+      window.speechSynthesis.speak(utt);
     });
   };
 
@@ -227,7 +165,7 @@ export default function MangaReader() {
     if (!file.name.toLowerCase().endsWith(".pdf")) {
       setError("الرجاء رفع ملف PDF فقط"); setState("error"); return;
     }
-    setSummary(""); setError(""); setThumbnails([]); setAllThumbs([]);
+    setSummary(""); setError(""); setAllThumbs([]); setAllImages([]);
     setScript(null); setCurrentPage(0); setExtractProgress(0);
     stopSpeech();
     try {
@@ -235,7 +173,7 @@ export default function MangaReader() {
       const { images, thumbs } = await extractPages(file);
       setPageCount(images.length);
       setAllThumbs(thumbs);
-      setThumbnails(thumbs.slice(0, 8));
+      setAllImages(images);
       setState("analyzing");
 
       if (mode === "page-by-page") {
@@ -248,7 +186,6 @@ export default function MangaReader() {
         if (!res.ok) throw new Error(data.error || "Script generation failed");
         setScript(data);
         setCurrentPage(0);
-        setState("done");
       } else {
         const res = await fetch(`${API}/manga/analyze`, {
           method: "POST",
@@ -258,8 +195,8 @@ export default function MangaReader() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Analysis failed");
         setSummary(data.summary);
-        setState("done");
       }
+      setState("done");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "حدث خطأ غير متوقع");
       setState("error");
@@ -272,54 +209,64 @@ export default function MangaReader() {
     if (file) handleFile(file);
   }, [handleFile]);
 
-  const speakCurrentPage = async () => {
-    if (!script || currentPage >= script.script.length) return;
-    const narration = script.script[currentPage]?.narration ?? "";
-    const lang = language === "ar" ? "ar-SA" : "en-US";
-    await speakText(narration, lang);
-  };
-
   const startAutoPlay = async () => {
     if (!script) return;
-    autoPlayRef.current = true;
-    setIsAutoPlaying(true);
+    autoPlayRef.current = true; setIsAutoPlaying(true);
     for (let i = currentPage; i < script.script.length; i++) {
       if (!autoPlayRef.current) break;
       setCurrentPage(i);
       const narration = script.script[i]?.narration ?? "";
-      const lang = language === "ar" ? "ar-SA" : "en-US";
-      await speakText(narration, lang);
+      if (narration) await speakText(narration);
       if (!autoPlayRef.current) break;
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 400));
     }
-    autoPlayRef.current = false;
-    setIsAutoPlaying(false);
+    autoPlayRef.current = false; setIsAutoPlaying(false);
   };
 
-  const goToPage = (idx: number) => {
-    stopSpeech();
-    setCurrentPage(idx);
+  const goToPage = (idx: number) => { stopSpeech(); setCurrentPage(idx); };
+  const nextPage = () => { stopSpeech(); setCurrentPage((p) => Math.min(p + 1, (script?.script.length ?? 1) - 1)); };
+  const prevPage = () => { stopSpeech(); setCurrentPage((p) => Math.max(p - 1, 0)); };
+
+  const downloadVideo = async () => {
+    if (!script || !allImages.length) return;
+    setVideoLoading(true);
+    setVideoProgress("جاري إنشاء الفيديو... قد يستغرق بضع دقائق");
+    try {
+      const res = await fetch(`${API}/manga/video`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          script: script.script,
+          images: allImages,
+          language,
+          voice: selectedVoice,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error || "فشل إنشاء الفيديو");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${script.title || "manga-summary"}.mp4`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setVideoProgress("✅ تم تنزيل الفيديو!");
+      setTimeout(() => setVideoProgress(""), 3000);
+    } catch (e: unknown) {
+      setVideoProgress("❌ " + (e instanceof Error ? e.message : "فشل إنشاء الفيديو"));
+      setTimeout(() => setVideoProgress(""), 5000);
+    } finally {
+      setVideoLoading(false);
+    }
   };
 
-  const nextPage = () => {
-    stopSpeech();
-    setCurrentPage((p) => Math.min(p + 1, (script?.script.length ?? 1) - 1));
-  };
-
-  const prevPage = () => {
-    stopSpeech();
-    setCurrentPage((p) => Math.max(p - 1, 0));
-  };
-
-  const speakSummary = () => {
-    if (speaking) { stopSpeech(); return; }
-    const lang = language === "ar" ? "ar-SA" : "en-US";
-    speakText(summary, lang);
-  };
-
-  const statusLabel = psid ? "✅ كوكيز محفوظة (متصفح)" : serverHasCookies ? "✅ كوكيز جاهزة (server)" : serverHasCookies === false ? "⚠️ أضف كوكيز" : "…";
-  const statusClass = cookiesReady ? "border-green-500/30 text-green-400 bg-green-500/10 hover:bg-green-500/20" : "border-yellow-500/30 text-yellow-400 bg-yellow-500/10 hover:bg-yellow-500/20";
-
+  const statusLabel = psid ? "✅ كوكيز محفوظة" : serverHasCookies ? "✅ كوكيز الـServer" : "⚠️ أضف كوكيز";
+  const statusClass = cookiesReady
+    ? "border-green-500/30 text-green-400 bg-green-500/10 hover:bg-green-500/20"
+    : "border-yellow-500/30 text-yellow-400 bg-yellow-500/10 hover:bg-yellow-500/20";
   const currentScriptPage = script?.script[currentPage];
   const currentThumb = allThumbs[currentPage];
 
@@ -333,10 +280,7 @@ export default function MangaReader() {
           </h1>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            onClick={() => setShowCookiePanel(true)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${statusClass}`}
-          >
+          <button onClick={() => setShowCookiePanel(true)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${statusClass}`}>
             ⚙️ {statusLabel}
           </button>
           <div className="flex items-center gap-1 bg-white/5 rounded-lg p-1">
@@ -370,9 +314,9 @@ export default function MangaReader() {
             <div>
               <label className="text-xs text-white/50 mb-2 block">الصق ملف الكوكيز (Netscape format)</label>
               <textarea value={cookieText} onChange={(e) => setCookieText(e.target.value)} rows={5} className="w-full bg-black/30 border border-white/10 rounded-xl p-3 text-xs text-white/80 font-mono resize-none focus:outline-none focus:border-purple-500/50" placeholder="# Netscape HTTP Cookie File..." />
-              {cookieText && (() => { const ex = parseCookies(cookieText); return (<div className="mt-2 text-xs space-y-1"><div className={ex.psid ? "text-green-400" : "text-red-400"}>{ex.psid ? "✅" : "❌"} __Secure-1PSID: {ex.psid ? ex.psid.slice(0, 24) + "…" : "لم يُعثر"}</div></div>); })()}
+              {cookieText && (() => { const ex = parseCookies(cookieText); return (<div className="mt-2 text-xs"><div className={ex.psid ? "text-green-400" : "text-red-400"}>{ex.psid ? "✅" : "❌"} __Secure-1PSID: {ex.psid ? ex.psid.slice(0, 24) + "…" : "لم يُعثر"}</div></div>); })()}
             </div>
-            {psid && <div className="bg-green-500/10 border border-green-500/20 rounded-xl p-3 text-xs text-green-300"><p className="font-medium mb-1">محفوظ في المتصفح:</p><p className="font-mono">{psid.slice(0, 30)}…</p></div>}
+            {psid && <div className="bg-green-500/10 border border-green-500/20 rounded-xl p-3 text-xs text-green-300"><p className="font-medium mb-1">محفوظ:</p><p className="font-mono">{psid.slice(0, 30)}…</p></div>}
             <div className="flex gap-3">
               <button onClick={saveCookies} disabled={!cookieText.trim()} className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 font-medium text-sm">{cookieSaved ? "✅ تم الحفظ!" : "💾 استخراج وحفظ"}</button>
               {psid && <button onClick={deleteCookies} className="px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-400 text-sm border border-red-500/20">🗑️ حذف</button>}
@@ -381,33 +325,18 @@ export default function MangaReader() {
         </div>
       )}
 
-      <main className="max-w-4xl mx-auto px-4 py-6 space-y-6">
+      <main className="max-w-4xl mx-auto px-4 py-6 space-y-5">
 
         {language === "ar" && state !== "extracting" && state !== "analyzing" && (
           <div className="bg-[#16162a] border border-white/10 rounded-2xl p-4">
-            <div className="flex items-center justify-between mb-3">
-              <p className="text-sm font-medium text-white/70">🎙️ صوت TTS العربي</p>
-              {availableVoices.length === 0 && <p className="text-xs text-yellow-400">لا توجد أصوات عربية مثبتة على هذا الجهاز</p>}
+            <p className="text-sm font-medium text-white/70 mb-3">🎙️ صوت TTS (للمتصفح والفيديو)</p>
+            <div className="flex flex-wrap gap-2">
+              {ARABIC_VOICE_OPTIONS.map((v) => (
+                <button key={v.key} onClick={() => selectVoice(v.key)} className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${selectedVoice === v.key ? "bg-purple-600 border-purple-500 text-white" : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"}`}>
+                  {v.label}
+                </button>
+              ))}
             </div>
-            {availableVoices.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {availableVoices.map((v) => (
-                  <button
-                    key={v.name}
-                    onClick={() => selectVoice(v.name)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${selectedVoiceName === v.name ? "bg-purple-600 border-purple-500 text-white" : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"}`}
-                  >
-                    {v.name.startsWith("Microsoft") ? "🪟 " : ""}{v.name.replace("Microsoft ", "").replace(" Desktop", "")}
-                    <span className="ml-1 opacity-50 text-[10px]">({v.lang})</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {availableVoices.length === 0 && (
-              <p className="text-xs text-white/40 mt-1">
-                لتفعيل أصوات Microsoft العربية: Windows → الإعدادات → الوقت واللغة → الكلام → إضافة لغة عربية
-              </p>
-            )}
           </div>
         )}
 
@@ -416,9 +345,9 @@ export default function MangaReader() {
             <div className="text-6xl mb-4 group-hover:scale-110 transition-transform">📚</div>
             <p className="text-white/80 text-lg font-medium mb-2">ارفع ملف PDF</p>
             <p className="text-white/40 text-sm">اسحب وأفلت أو اضغط للاختيار • عدد غير محدود من الصفحات</p>
-            <p className="text-white/30 text-xs mt-1">الوضع الحالي: {mode === "page-by-page" ? "صفحة بصفحة مع TTS" : "ملخص شامل"}</p>
+            <p className="text-white/30 text-xs mt-1">الوضع: {mode === "page-by-page" ? "صفحة بصفحة مع TTS وفيديو" : "ملخص شامل"} • اللغة: {language === "ar" ? "عربي" : "English"}</p>
             <input ref={fileRef} type="file" accept=".pdf" className="hidden" onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])} />
-            {state === "error" && <p className="mt-4 text-red-400 text-sm bg-red-500/10 rounded-lg px-4 py-2">⚠️ {error}</p>}
+            {state === "error" && <p className="mt-4 text-red-400 text-sm bg-red-500/10 rounded-lg px-4 py-2 inline-block">⚠️ {error}</p>}
           </div>
         )}
 
@@ -427,7 +356,7 @@ export default function MangaReader() {
             <div className="w-12 h-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin mx-auto" />
             <p className="text-white/80 font-medium">⚙️ جاري استخراج الصفحات...</p>
             <div className="max-w-xs mx-auto bg-white/10 rounded-full h-2">
-              <div className="bg-purple-500 h-2 rounded-full transition-all" style={{ width: `${extractProgress}%` }} />
+              <div className="bg-purple-500 h-2 rounded-full transition-all duration-300" style={{ width: `${extractProgress}%` }} />
             </div>
             <p className="text-white/40 text-sm">{extractProgress}%</p>
           </div>
@@ -437,7 +366,12 @@ export default function MangaReader() {
           <div className="rounded-2xl bg-white/5 border border-white/10 p-10 text-center space-y-4">
             <div className="w-12 h-12 rounded-full border-4 border-pink-500 border-t-transparent animate-spin mx-auto" />
             <p className="text-white/80 font-medium">🤖 Gemini يحلل ويكتب السكريبت...</p>
-            {pageCount > 0 && <p className="text-white/40 text-sm">{pageCount} صفحة</p>}
+            {pageCount > 0 && (
+              <div>
+                <p className="text-white/40 text-sm">{pageCount} صفحة</p>
+                {pageCount > 15 && <p className="text-yellow-400/70 text-xs mt-1">سيتم المعالجة على دفعات من 15 صفحة</p>}
+              </div>
+            )}
           </div>
         )}
 
@@ -448,26 +382,42 @@ export default function MangaReader() {
                 <h2 className="text-lg font-bold text-purple-300">{script.title || "القصة"}</h2>
                 <p className="text-white/40 text-xs">{pageCount} صفحة • الصفحة {currentPage + 1} من {script.script.length}</p>
               </div>
-              <div className="flex gap-2 flex-wrap">
+              <div className="flex gap-2 flex-wrap items-center">
                 {!isAutoPlaying ? (
-                  <button onClick={startAutoPlay} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-green-600 hover:bg-green-700 text-sm font-medium transition-all">
+                  <button onClick={startAutoPlay} className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-green-600 hover:bg-green-700 text-sm font-medium transition-all">
                     ▶️ تشغيل تلقائي
                   </button>
                 ) : (
-                  <button onClick={stopSpeech} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-sm font-medium transition-all">
+                  <button onClick={stopSpeech} className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-sm font-medium transition-all">
                     ⏹ إيقاف
                   </button>
                 )}
                 {!isAutoPlaying && (
-                  <button onClick={speaking ? stopSpeech : speakCurrentPage} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}>
-                    {speaking ? "⏹ إيقاف" : "🔊 قراءة الصفحة"}
+                  <button onClick={speaking ? stopSpeech : () => speakText(currentScriptPage?.narration ?? "")} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}>
+                    {speaking ? "⏹" : "🔊"} {speaking ? "إيقاف" : "قراءة الصفحة"}
                   </button>
                 )}
-                <button onClick={() => { setState("idle"); setScript(null); setAllThumbs([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
+                <button
+                  onClick={downloadVideo}
+                  disabled={videoLoading}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
+                >
+                  {videoLoading ? (
+                    <><div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" /> جاري الإنشاء...</>
+                  ) : "🎬 تحميل فيديو"}
+                </button>
+                <button onClick={() => { setState("idle"); setScript(null); setAllThumbs([]); setAllImages([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
                   ملف جديد
                 </button>
               </div>
             </div>
+
+            {videoProgress && (
+              <div className={`rounded-xl px-4 py-2.5 text-sm font-medium text-center ${videoProgress.startsWith("✅") ? "bg-green-500/20 text-green-300" : videoProgress.startsWith("❌") ? "bg-red-500/20 text-red-300" : "bg-blue-500/20 text-blue-300"}`}>
+                {videoLoading && <span className="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin mr-2 align-middle" />}
+                {videoProgress}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="relative rounded-2xl overflow-hidden bg-black border border-white/10 flex items-center justify-center min-h-[300px]">
@@ -479,7 +429,9 @@ export default function MangaReader() {
                 {isAutoPlaying && speaking && (
                   <div className="absolute bottom-3 left-3 right-3 bg-black/70 rounded-xl px-3 py-2 flex items-center gap-2">
                     <div className="flex gap-0.5">
-                      {[0,1,2].map(i => <div key={i} className="w-1 bg-purple-400 rounded-full animate-bounce" style={{height: '16px', animationDelay: `${i * 0.15}s`}} />)}
+                      {[0, 1, 2].map((i) => (
+                        <div key={i} className="w-1 bg-purple-400 rounded-full animate-bounce" style={{ height: "16px", animationDelay: `${i * 0.15}s` }} />
+                      ))}
                     </div>
                     <span className="text-xs text-white/80">جاري القراءة...</span>
                   </div>
@@ -497,9 +449,9 @@ export default function MangaReader() {
                   <button onClick={prevPage} disabled={currentPage === 0 || isAutoPlaying} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 text-sm transition-all">
                     ← السابق
                   </button>
-                  <div className="flex items-center gap-1">
-                    {script.script.slice(Math.max(0, currentPage - 2), currentPage + 3).map((_, relIdx) => {
-                      const absIdx = Math.max(0, currentPage - 2) + relIdx;
+                  <div className="flex items-center gap-1 flex-wrap justify-center">
+                    {script.script.slice(Math.max(0, currentPage - 3), currentPage + 4).map((_, relIdx) => {
+                      const absIdx = Math.max(0, currentPage - 3) + relIdx;
                       return (
                         <button key={absIdx} onClick={() => goToPage(absIdx)} className={`w-2 h-2 rounded-full transition-all ${absIdx === currentPage ? "bg-purple-400 scale-125" : "bg-white/20 hover:bg-white/40"}`} />
                       );
@@ -532,19 +484,19 @@ export default function MangaReader() {
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h2 className="text-lg font-bold text-purple-300">ملخص القصة</h2>
               <div className="flex gap-2">
-                <button onClick={speakSummary} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}>
+                <button onClick={speaking ? stopSpeech : () => speakText(summary)} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}>
                   {speaking ? "⏹ إيقاف" : "🔊 اقرأ بصوت"}
                 </button>
-                <button onClick={() => { setState("idle"); setSummary(""); setThumbnails([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
+                <button onClick={() => { setState("idle"); setSummary(""); setAllThumbs([]); setAllImages([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
                   ملف جديد
                 </button>
               </div>
             </div>
             <p className="text-white/90 leading-relaxed text-base" dir={language === "ar" ? "rtl" : "ltr"}>{summary}</p>
             <p className="text-white/30 text-xs">{pageCount} صفحة تم تحليلها</p>
-            {thumbnails.length > 0 && (
+            {allThumbs.length > 0 && (
               <div className="flex gap-2 overflow-x-auto pb-1 pt-2">
-                {thumbnails.map((t, i) => (
+                {allThumbs.slice(0, 10).map((t, i) => (
                   <img key={i} src={t} alt={`Page ${i + 1}`} className="h-20 w-auto rounded-lg border border-white/10 flex-shrink-0 object-cover" />
                 ))}
               </div>

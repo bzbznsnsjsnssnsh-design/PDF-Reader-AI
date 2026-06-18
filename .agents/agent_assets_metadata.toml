@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "oYJsZbggVQgpoKnagyTYD"
+uri = "file://test_manga_video.mp4"
+type = "video"
+title = "فيديو تجريبي - MangaOnyx (19 صفحة)"
