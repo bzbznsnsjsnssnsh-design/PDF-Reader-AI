@@ -37,8 +37,12 @@ router.post("/script", async (req, res) => {
   python.stderr.on("data", (d) => { stderr += d.toString(); });
   python.on("close", (code) => {
     if (code !== 0) {
-      req.log.error({ stderr, code }, "Script generator failed");
-      res.status(500).json({ error: "Script generation failed: " + stderr.slice(0, 200) });
+      req.log.error({ stderr, stdout, code }, "Script generator failed");
+      try {
+        const parsed = JSON.parse(stdout);
+        if (parsed.error) { res.status(500).json({ error: parsed.error }); return; }
+      } catch { /* ignore */ }
+      res.status(500).json({ error: stderr.slice(0, 300) || "Script generation failed" });
       return;
     }
     try {
@@ -89,8 +93,12 @@ router.post("/analyze", async (req, res) => {
 
   python.on("close", (code) => {
     if (code !== 0) {
-      req.log.error({ stderr, code }, "Python analyzer failed");
-      res.status(500).json({ error: "Analysis failed: " + stderr.slice(0, 200) });
+      req.log.error({ stderr, stdout, code }, "Python analyzer failed");
+      try {
+        const parsed = JSON.parse(stdout);
+        if (parsed.error) { res.status(500).json({ error: parsed.error }); return; }
+      } catch { /* ignore */ }
+      res.status(500).json({ error: stderr.slice(0, 300) || "Analysis failed" });
       return;
     }
     try {
