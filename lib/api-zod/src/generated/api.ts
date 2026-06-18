@@ -14,3 +14,43 @@ import * as zod from "zod";
 export const HealthCheckResponse = zod.object({
   status: zod.string(),
 });
+
+/**
+ * @summary Generate per-page narration script for video
+ */
+export const generateMangaScriptBodyLanguageDefault = `en`;
+
+export const GenerateMangaScriptBody = zod.object({
+  images: zod.array(zod.string()).describe("Base64-encoded PNG images of manga pages"),
+  language: zod.string().default(generateMangaScriptBodyLanguageDefault).describe("Summary language (en or ar)"),
+  psid: zod.string().optional().describe("Google __Secure-1PSID cookie value (optional, overrides env var)"),
+  psidts: zod.string().optional().describe("Google __Secure-1PSIDTS cookie value (optional)"),
+});
+
+export const GenerateMangaScriptResponse = zod.object({
+  title: zod.string(),
+  script: zod.array(
+    zod.object({
+      page: zod.number(),
+      narration: zod.string(),
+      duration: zod.number(),
+    })
+  ),
+});
+
+/**
+ * @summary Analyze manga pages with Gemini AI
+ */
+export const analyzeMangaBodyLanguageDefault = `en`;
+
+export const AnalyzeMangaBody = zod.object({
+  images: zod.array(zod.string()).describe("Base64-encoded PNG images of manga pages"),
+  language: zod.string().default(analyzeMangaBodyLanguageDefault).describe("Summary language (en or ar)"),
+  psid: zod.string().optional().describe("Google __Secure-1PSID cookie value (optional, overrides env var)"),
+  psidts: zod.string().optional().describe("Google __Secure-1PSIDTS cookie value (optional)"),
+});
+
+export const AnalyzeMangaResponse = zod.object({
+  summary: zod.string().describe("AI-generated story summary"),
+  pageCount: zod.number().optional().describe("Number of pages analyzed"),
+});

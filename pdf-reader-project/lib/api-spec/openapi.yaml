@@ -1,0 +1,142 @@
+openapi: 3.1.0
+info:
+  title: Api
+  version: 0.1.0
+  description: API specification
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: manga
+    description: Manga AI analysis
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns server health status
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+  /manga/script:
+    post:
+      operationId: generateMangaScript
+      tags: [manga]
+      summary: Generate per-page narration script for video
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MangaInput"
+      responses:
+        "200":
+          description: Script generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MangaScript"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /manga/analyze:
+    post:
+      operationId: analyzeManga
+      tags: [manga]
+      summary: Analyze manga pages with Gemini AI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MangaInput"
+      responses:
+        "200":
+          description: Analysis complete
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MangaResult"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+      required:
+        - status
+    MangaInput:
+      type: object
+      required:
+        - images
+      properties:
+        images:
+          type: array
+          items:
+            type: string
+          description: Base64-encoded PNG images of manga pages (max 20)
+        language:
+          type: string
+          description: Summary language (en or ar)
+          default: en
+        psid:
+          type: string
+          description: Google __Secure-1PSID cookie value (optional, overrides env var)
+        psidts:
+          type: string
+          description: Google __Secure-1PSIDTS cookie value (optional)
+    MangaScriptPage:
+      type: object
+      required: [page, narration, duration]
+      properties:
+        page:
+          type: integer
+        narration:
+          type: string
+        duration:
+          type: number
+    MangaScript:
+      type: object
+      required: [title, script]
+      properties:
+        title:
+          type: string
+        script:
+          type: array
+          items:
+            $ref: "#/components/schemas/MangaScriptPage"
+    MangaResult:
+      type: object
+      required:
+        - summary
+      properties:
+        summary:
+          type: string
+          description: AI-generated story summary
+        pageCount:
+          type: integer
+          description: Number of pages analyzed
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string

@@ -1,0 +1,66 @@
+modules = ["nodejs-24", "python-3.11"]
+
+[deployment]
+router = "application"
+deploymentTarget = "autoscale"
+
+[deployment.postBuild]
+args = ["pnpm", "store", "prune"]
+env = { "CI" = "true" }
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Manga Video Serve"
+
+[[workflows.workflow]]
+name = "Manga Video Serve"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "PORT=20250 BASE_PATH=/manga-video/ pnpm --filter @workspace/manga-video run dev"
+
+[workflows.workflow.metadata]
+outputType = "webview"
+
+[agent]
+stack = "PNPM_WORKSPACE"
+expertMode = true
+
+[postMerge]
+path = "scripts/post-merge.sh"
+timeoutMs = 20000
+
+[[ports]]
+localPort = 8080
+externalPort = 80
+
+[[ports]]
+localPort = 8081
+externalPort = 8081
+
+[[ports]]
+localPort = 8082
+externalPort = 3002
+
+[[ports]]
+localPort = 23965
+externalPort = 3000
+
+[userenv]
+
+[userenv.shared]
+GEMINI_PSID = "g.a000-ggnfqFCS9BCwGQrhGovQ9jrXT84t_5c4MtdFLzr-m0OFfrtXrt5V2p0-3Byzhx9OUhyeAACgYKAfcSARYSFQHGX2MivPjRhvn26HYYv6H3DJLIdBoVAUF8yKop_ZBUoNW3VhrEHKYX-wMS0076"
+GEMINI_PSIDTS = ""
+
+[nix]
+channel = "stable-25_05"
+packages = ["freetype", "gumbo", "harfbuzz", "jbig2dec", "lcms2", "libimagequant", "libjpeg", "libjpeg_turbo", "libtiff", "libwebp", "libxcrypt", "mupdf", "openjpeg", "swig", "tcl", "tk", "xcbuild", "zlib"]
