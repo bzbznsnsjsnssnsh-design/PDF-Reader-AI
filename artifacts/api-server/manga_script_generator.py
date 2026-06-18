@@ -1,3 +1,7 @@
+"""
+Manga Script Generator - Processes 1 page per Gemini call with concurrent workers.
+This ensures accurate panel-order reading and text extraction per page.
+"""
 import asyncio
 import base64
 import json
@@ -5,7 +9,7 @@ import os
 import sys
 import tempfile
 
-BATCH_SIZE = 15
+NUM_WORKERS = 3  # Concurrent Gemini sessions for speed
 
 
 def main():
@@ -25,80 +29,90 @@ def main():
     asyncio.run(generate_script(images_b64, language, psid, psidts))
 
 
-async def process_batch(client, image_paths, page_offset, language):
-    n = len(image_paths)
-    start = page_offset + 1
-    end = page_offset + n
-
+def build_single_page_prompt(page_num: int, language: str) -> str:
     if language == "ar":
-        prompt = f"""أنت خبير محترف في تحليل وقراءة صفحات المانجا والمانهوا (Manga/Manhua Analyst).
+        return f"""أنت خبير محترف في تحليل وقراءة صفحات المانجا والمانهوا (Manga/Manhua Analyst).
 
-أمامك {n} صفحة من المانهوا (الصفحات من {start} إلى {end}).
+أمامك الصفحة رقم {page_num} من المانهوا.
 
-لكل صفحة، قم بما يلي:
-- تحليل الإطارات (Panels) بالترتيب التصاعدي الدقيق بناءً على الأرقام الموجودة
-- استخراج الوصف البصري لكل إطار (الشخصيات، الخلفية، المؤثرات البصرية)
-- قراءة النص المكتوب داخل كل إطار حرفياً كما هو (فقاعات الحوار، صناديق النص، المؤثرات الصوتية)
-- شرح ما يحدث في كل إطار وربطه بالسياق
+مهمتك هي تحليل هذه الصفحة خطوة بخطوة والتنقل بين الإطارات (Panels) بترتيب تصاعدي دقيق بناءً على الأرقام الموجودة داخل دوائر صغيرة في زوايا الإطارات.
 
-بناءً على هذا التحليل الدقيق، اكتب تعليقاً صوتياً درامياً وشاملاً لكل صفحة يلخص أحداثها وحواراتها بأسلوب سردي مثير.
+لكل إطار قم بما يلي:
+1. الوصف البصري والشكل: وصف دقيق للخلفية، الشخصيات، الأجواء، المؤثرات البصرية.
+2. النص المكتوب (إن وجد): استخراج وقراءة الكلام أو النص الموجود داخل الإطار حرفياً كما هو بدون تعديل.
+3. شرح محتوى الإطار: ما يحدث وربطه بالسياق.
 
-أعد JSON فقط بهذا الشكل بالضبط (لا تضف أي نص قبله أو بعده):
-{{
-  "title": "اسم القصة أو الفصل",
-  "script": [
-    {{"page": {start}, "narration": "تعليق درامي يشمل الأحداث والحوار المهم", "duration": 6}},
-    {{"page": {start + 1}, "narration": "...", "duration": 6}}
-  ]
-}}
+بناءً على هذا التحليل الدقيق، اكتب تعليقاً صوتياً درامياً يلخص الصفحة كاملة.
 
-تنبيهات:
-- يجب أن تحتوي قائمة script على {n} عنصراً بالضبط (واحد لكل صفحة)
-- ابدأ الترقيم من {start}
+تنبيهات صارمة:
+- اقرأ الإطارات بالترتيب التصاعدي الدقيق للأرقام الموجودة في الصورة فقط
+- اقرأ كل كلمة مكتوبة داخل الإطار دون إسقاط أي حرف
+- لا تخترع نصاً، فقط اقرأ ما هو موجود
+
+أعد JSON فقط بهذا الشكل بالضبط:
+{{"title": "اسم القصة أو الفصل", "page": {page_num}, "narration": "التعليق الصوتي الدرامي الشامل للصفحة", "duration": 6}}
+
 - duration بين 4 و 10 ثوانٍ حسب كثافة المحتوى
-- اكتب بالعربية الفصحى
-- أعد JSON فقط"""
+- أعد JSON فقط، لا تضف أي نص آخر"""
     else:
-        prompt = f"""You are an expert Manga/Manhua Analyst.
+        return f"""You are an expert Manga/Manhua Analyst.
 
-You have {n} manga pages (pages {start} to {end}).
+Analyze page {page_num} step by step, navigating through panels in strict ascending numerical order based on the numbers in small circles at panel corners.
 
-For each page:
-- Analyze panels in ascending numerical order
-- Describe visual elements (characters, background, visual effects)
-- Extract ALL written text verbatim (speech bubbles, text boxes, sound effects)
-- Explain what happens and its connection to the overall scene
-
-Based on this detailed analysis, write a dramatic cinematic narration for each page that captures the events and key dialogue.
-
-Return ONLY valid JSON (no other text):
-{{
-  "title": "Story or chapter name",
-  "script": [
-    {{"page": {start}, "narration": "Dramatic narration including key events and dialogue", "duration": 6}},
-    {{"page": {start + 1}, "narration": "...", "duration": 6}}
-  ]
-}}
+For each panel:
+1. Visual description: background, characters, atmosphere, visual effects
+2. Written text (verbatim): extract ALL text exactly as written — speech bubbles, text boxes, sound effects
+3. Content explanation: what happens and its connection to the overall scene
 
 Rules:
-- script array MUST have exactly {n} entries
-- Start page numbering from {start}
+- Follow panel numbers in strict ascending order
+- Read EVERY word written, do not skip any text
+- Do not invent text that is not there
+
+Return ONLY valid JSON:
+{{"title": "Story or chapter name", "page": {page_num}, "narration": "Dramatic narrative summary of this page", "duration": 6}}
+
 - duration 4-10 seconds based on content density
-- Return ONLY JSON"""
+- Return ONLY JSON, nothing else"""
 
-    response = await client.generate_content(prompt, files=image_paths)
-    raw = response.text if response and response.text else ""
 
-    json_start = raw.find("{")
-    json_end = raw.rfind("}") + 1
-    if json_start == -1 or json_end == 0:
-        raise ValueError(f"No JSON in response for batch pages {start}-{end}")
+async def process_single_page(client, image_path: str, page_idx: int, language: str) -> dict:
+    """Process one manga page — accurate panel-order analysis."""
+    prompt = build_single_page_prompt(page_idx + 1, language)
+    try:
+        response = await client.generate_content(prompt, files=[image_path])
+        raw = response.text if response and response.text else ""
 
-    result = json.loads(raw[json_start:json_end])
-    if "script" not in result:
-        raise ValueError("Missing 'script' key in Gemini response")
+        json_start = raw.find("{")
+        json_end = raw.rfind("}") + 1
+        if json_start == -1 or json_end == 0:
+            raise ValueError(f"No JSON for page {page_idx + 1}")
 
-    return result
+        result = json.loads(raw[json_start:json_end])
+        result["page"] = page_idx + 1  # Ensure correct page number
+        if "narration" not in result:
+            result["narration"] = f"الصفحة {page_idx + 1}" if language == "ar" else f"Page {page_idx + 1}"
+        if "duration" not in result:
+            result["duration"] = 6
+        return result
+    except Exception as e:
+        return {
+            "page": page_idx + 1,
+            "narration": f"الصفحة {page_idx + 1}" if language == "ar" else f"Page {page_idx + 1}",
+            "duration": 5,
+            "title": "",
+            "_error": str(e)
+        }
+
+
+async def worker_process(client, page_items: list, language: str) -> list:
+    """Worker that processes assigned pages sequentially."""
+    results = []
+    for page_idx, image_path in page_items:
+        result = await process_single_page(client, image_path, page_idx, language)
+        results.append(result)
+        await asyncio.sleep(0.3)  # Small delay to avoid rate limiting
+    return results
 
 
 async def generate_script(images_b64, language, psid, psidts):
@@ -106,6 +120,7 @@ async def generate_script(images_b64, language, psid, psidts):
 
     tmp_dir = tempfile.mkdtemp(prefix="manga_script_")
     try:
+        # Save all images to disk
         all_image_paths = []
         for i, b64 in enumerate(images_b64):
             img_bytes = base64.b64decode(b64)
@@ -114,29 +129,47 @@ async def generate_script(images_b64, language, psid, psidts):
                 f.write(img_bytes)
             all_image_paths.append(path)
 
-        client = GeminiClient(psid, psidts if psidts else None)
-        await client.init(timeout=30, auto_close=True, close_delay=300, auto_refresh=False)
-
         total = len(all_image_paths)
-        batches = [all_image_paths[i:i + BATCH_SIZE] for i in range(0, total, BATCH_SIZE)]
+        workers = min(NUM_WORKERS, total)
 
-        combined_script = []
-        combined_title = ""
+        # Initialize concurrent Gemini clients
+        clients = []
+        for _ in range(workers):
+            c = GeminiClient(psid, psidts if psidts else None)
+            await c.init(timeout=30, auto_close=True, close_delay=600, auto_refresh=False)
+            clients.append(c)
+            await asyncio.sleep(0.5)  # Stagger client initialization
 
-        for batch_idx, batch_paths in enumerate(batches):
-            page_offset = batch_idx * BATCH_SIZE
-            result = await process_batch(client, batch_paths, page_offset, language)
+        # Distribute pages across workers (round-robin)
+        worker_pages = [[] for _ in range(workers)]
+        for i, path in enumerate(all_image_paths):
+            worker_pages[i % workers].append((i, path))
 
-            if not combined_title:
-                combined_title = result.get("title", "")
+        # Run workers concurrently
+        worker_tasks = [
+            worker_process(clients[w], worker_pages[w], language)
+            for w in range(workers)
+        ]
+        all_worker_results = await asyncio.gather(*worker_tasks)
 
-            for entry in result.get("script", []):
-                combined_script.append(entry)
+        # Merge and sort by page number
+        combined = []
+        for worker_results in all_worker_results:
+            combined.extend(worker_results)
+        combined.sort(key=lambda x: x.get("page", 0))
 
-            if batch_idx < len(batches) - 1:
-                await asyncio.sleep(1)
+        # Extract title and build final script
+        title = next((r.get("title", "") for r in combined if r.get("title")), "")
+        script = [
+            {
+                "page": r["page"],
+                "narration": r.get("narration", ""),
+                "duration": r.get("duration", 6)
+            }
+            for r in combined
+        ]
 
-        final = {"title": combined_title, "script": combined_script[:total]}
+        final = {"title": title, "script": script[:total]}
         print(json.dumps(final, ensure_ascii=False))
 
     except Exception as e:

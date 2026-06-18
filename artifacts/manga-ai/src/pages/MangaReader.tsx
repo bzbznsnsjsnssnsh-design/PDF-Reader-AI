@@ -57,6 +57,17 @@ function getBrowserVoice(edgeVoiceKey: string): SpeechSynthesisVoice | null {
   );
 }
 
+/** Render a PDF page to a base64 JPEG at given scale */
+async function renderPage(pdfPage: pdfjsLib.PDFPageProxy, scale: number): Promise<string> {
+  const viewport = pdfPage.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  const ctx = canvas.getContext("2d")!;
+  await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+  return canvas.toDataURL("image/jpeg", 0.92).split(",")[1];
+}
+
 export default function MangaReader() {
   const [state, setState] = useState<State>("idle");
   const [mode, setMode] = useState<Mode>("page-by-page");
@@ -65,7 +76,8 @@ export default function MangaReader() {
   const [currentPage, setCurrentPage] = useState(0);
   const [pageCount, setPageCount] = useState(0);
   const [allThumbs, setAllThumbs] = useState<string[]>([]);
-  const [allImages, setAllImages] = useState<string[]>([]);
+  const [allImages, setAllImages] = useState<string[]>([]);       // 768px — for Gemini
+  const [allVideoImages, setAllVideoImages] = useState<string[]>([]); // 1080p — for video
   const [error, setError] = useState("");
   const [language, setLanguage] = useState<"en" | "ar">("ar");
   const [speaking, setSpeaking] = useState(false);
@@ -82,6 +94,7 @@ export default function MangaReader() {
   const [extractProgress, setExtractProgress] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const autoPlayRef = useRef(false);
+  const speechCancelRef = useRef(false);
 
   useEffect(() => {
     fetch(`${API}/manga/cookie-status`)
@@ -112,68 +125,122 @@ export default function MangaReader() {
   };
   const selectVoice = (key: string) => { setSelectedVoice(key); localStorage.setItem(LS_VOICE, key); };
 
-  const extractPages = async (file: File): Promise<{ images: string[]; thumbs: string[] }> => {
+  const extractPages = async (file: File) => {
     const arrayBuffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
     const total = pdf.numPages;
-    const images: string[] = [];
     const thumbs: string[] = [];
+    const images: string[] = [];   // 768px for Gemini
+    const videoImgs: string[] = []; // Full res for video
+
     for (let i = 1; i <= total; i++) {
       setExtractProgress(Math.round((i / total) * 100));
-      const page = await pdf.getPage(i);
-      const viewport = page.getViewport({ scale: 1.0 });
-      const scale = Math.min(512 / viewport.width, 512 / viewport.height, 1);
-      const scaled = page.getViewport({ scale });
-      const canvas = document.createElement("canvas");
-      canvas.width = scaled.width; canvas.height = scaled.height;
-      const ctx = canvas.getContext("2d")!;
-      await page.render({ canvasContext: ctx, viewport: scaled }).promise;
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
-      images.push(dataUrl.split(",")[1]);
-      thumbs.push(dataUrl);
+      const pdfPage = await pdf.getPage(i);
+      const nativeViewport = pdfPage.getViewport({ scale: 1 });
+
+      // Thumbnail: max 280px wide
+      const thumbScale = Math.min(280 / nativeViewport.width, 280 / nativeViewport.height, 1);
+      thumbs.push("data:image/jpeg;base64," + await renderPage(pdfPage, thumbScale));
+
+      // Gemini image: max 768px (good for analysis)
+      const geminiScale = Math.min(768 / nativeViewport.width, 768 / nativeViewport.height, 1);
+      images.push(await renderPage(pdfPage, geminiScale));
+
+      // Video image: max 1080px (higher quality for video)
+      const videoScale = Math.min(1080 / nativeViewport.width, 1080 / nativeViewport.height, 1.5);
+      videoImgs.push(await renderPage(pdfPage, videoScale));
     }
-    return { images, thumbs };
+    return { thumbs, images, videoImgs };
   };
 
-  const stopSpeech = () => {
-    autoPlayRef.current = false; setIsAutoPlaying(false);
-    window.speechSynthesis.cancel(); setSpeaking(false);
-  };
+  const stopSpeech = useCallback(() => {
+    speechCancelRef.current = true;
+    autoPlayRef.current = false;
+    setIsAutoPlaying(false);
+    window.speechSynthesis.cancel();
+    setSpeaking(false);
+  }, []);
 
-  const speakText = (text: string): Promise<void> => {
+  /**
+   * Speak text and wait until BOTH the speech ends AND the minimum duration elapses.
+   * This prevents the page from advancing before the narration is finished.
+   */
+  const speakText = useCallback((text: string, durationSeconds = 5): Promise<void> => {
     return new Promise((resolve) => {
+      if (!text.trim()) {
+        setTimeout(resolve, durationSeconds * 1000);
+        return;
+      }
+
+      speechCancelRef.current = false;
       window.speechSynthesis.cancel();
+
       const utt = new SpeechSynthesisUtterance(text);
       utt.lang = language === "ar" ? "ar-SA" : "en-US";
-      utt.rate = 0.88;
+      utt.rate = 0.85;
+
       if (language === "ar") {
         const v = getBrowserVoice(selectedVoice);
         if (v) utt.voice = v;
       }
-      const keepAlive = setInterval(() => {
-        if (!window.speechSynthesis.speaking) { clearInterval(keepAlive); return; }
-        window.speechSynthesis.pause(); window.speechSynthesis.resume();
-      }, 10000);
-      utt.onend = () => { clearInterval(keepAlive); setSpeaking(false); resolve(); };
-      utt.onerror = () => { clearInterval(keepAlive); setSpeaking(false); resolve(); };
-      setSpeaking(true);
+
+      // Minimum display time = script duration (in ms)
+      const minMs = durationSeconds * 1000;
+      const startTime = Date.now();
+
+      let speechFinished = false;
+      let timerFinished = false;
+      let resolved = false;
+
+      const tryResolve = () => {
+        if (resolved || speechCancelRef.current) {
+          if (!resolved) { resolved = true; setSpeaking(false); resolve(); }
+          return;
+        }
+        if (speechFinished && timerFinished) {
+          resolved = true;
+          setSpeaking(false);
+          resolve();
+        }
+      };
+
+      // Timer: ensures the page stays for at least `durationSeconds`
+      setTimeout(() => { timerFinished = true; tryResolve(); }, minMs);
+
+      // Absolute safety: resolve after 3× the duration at most
+      setTimeout(() => {
+        if (!resolved) { resolved = true; setSpeaking(false); resolve(); }
+      }, Math.max(minMs * 3, 30000));
+
+      utt.onstart = () => { setSpeaking(true); };
+      utt.onend = () => { speechFinished = true; tryResolve(); };
+      utt.onerror = () => {
+        // On error, wait remaining time then resolve
+        speechFinished = true;
+        const elapsed = Date.now() - startTime;
+        const remaining = Math.max(minMs - elapsed, 0);
+        setTimeout(() => { timerFinished = true; tryResolve(); }, remaining);
+      };
+
       window.speechSynthesis.speak(utt);
     });
-  };
+  }, [language, selectedVoice]);
 
   const handleFile = useCallback(async (file: File) => {
     if (!file.name.toLowerCase().endsWith(".pdf")) {
       setError("الرجاء رفع ملف PDF فقط"); setState("error"); return;
     }
-    setSummary(""); setError(""); setAllThumbs([]); setAllImages([]);
+    setSummary(""); setError(""); setAllThumbs([]); setAllImages([]); setAllVideoImages([]);
     setScript(null); setCurrentPage(0); setExtractProgress(0);
     stopSpeech();
+
     try {
       setState("extracting");
-      const { images, thumbs } = await extractPages(file);
+      const { thumbs, images, videoImgs } = await extractPages(file);
       setPageCount(images.length);
       setAllThumbs(thumbs);
       setAllImages(images);
+      setAllVideoImages(videoImgs);
       setState("analyzing");
 
       if (mode === "page-by-page") {
@@ -201,7 +268,7 @@ export default function MangaReader() {
       setError(e instanceof Error ? e.message : "حدث خطأ غير متوقع");
       setState("error");
     }
-  }, [language, psid, psidts, mode]);
+  }, [language, psid, psidts, mode, stopSpeech]);
 
   const onDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -211,16 +278,29 @@ export default function MangaReader() {
 
   const startAutoPlay = async () => {
     if (!script) return;
-    autoPlayRef.current = true; setIsAutoPlaying(true);
+    autoPlayRef.current = true;
+    speechCancelRef.current = false;
+    setIsAutoPlaying(true);
+
     for (let i = currentPage; i < script.script.length; i++) {
       if (!autoPlayRef.current) break;
+
       setCurrentPage(i);
-      const narration = script.script[i]?.narration ?? "";
-      if (narration) await speakText(narration);
+      const entry = script.script[i];
+      const narration = entry?.narration ?? "";
+      const duration = entry?.duration ?? 5;
+
+      // Wait for both TTS completion AND minimum display duration
+      await speakText(narration, duration);
+
       if (!autoPlayRef.current) break;
-      await new Promise((r) => setTimeout(r, 400));
+      // Short pause between pages
+      await new Promise((r) => setTimeout(r, 300));
     }
-    autoPlayRef.current = false; setIsAutoPlaying(false);
+
+    autoPlayRef.current = false;
+    setIsAutoPlaying(false);
+    setSpeaking(false);
   };
 
   const goToPage = (idx: number) => { stopSpeech(); setCurrentPage(idx); };
@@ -228,16 +308,16 @@ export default function MangaReader() {
   const prevPage = () => { stopSpeech(); setCurrentPage((p) => Math.max(p - 1, 0)); };
 
   const downloadVideo = async () => {
-    if (!script || !allImages.length) return;
+    if (!script || !allVideoImages.length) return;
     setVideoLoading(true);
-    setVideoProgress("جاري إنشاء الفيديو... قد يستغرق بضع دقائق");
+    setVideoProgress("جاري إنشاء الفيديو بجودة عالية... (قد يستغرق عدة دقائق)");
     try {
       const res = await fetch(`${API}/manga/video`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           script: script.script,
-          images: allImages,
+          images: allVideoImages, // Use high-res images for video
           language,
           voice: selectedVoice,
         }),
@@ -257,7 +337,7 @@ export default function MangaReader() {
       setTimeout(() => setVideoProgress(""), 3000);
     } catch (e: unknown) {
       setVideoProgress("❌ " + (e instanceof Error ? e.message : "فشل إنشاء الفيديو"));
-      setTimeout(() => setVideoProgress(""), 5000);
+      setTimeout(() => setVideoProgress(""), 6000);
     } finally {
       setVideoLoading(false);
     }
@@ -301,7 +381,7 @@ export default function MangaReader() {
               <h2 className="text-lg font-bold text-purple-300">⚙️ كوكيز Gemini</h2>
               {cookiesReady && <button onClick={() => setShowCookiePanel(false)} className="text-white/40 hover:text-white text-xl">✕</button>}
             </div>
-            {serverHasCookies && <div className="bg-green-500/10 border border-green-500/20 rounded-xl p-3 text-sm text-green-300">✅ الـ server عنده كوكيز جاهزة — يمكنك رفع الملف مباشرة.</div>}
+            {serverHasCookies && <div className="bg-green-500/10 border border-green-500/20 rounded-xl p-3 text-sm text-green-300">✅ الـ server عنده كوكيز جاهزة</div>}
             <div className="bg-white/5 rounded-xl p-4 text-sm text-white/60 space-y-1">
               <p className="font-medium text-white/80">كيف أحصل على الكوكيز؟</p>
               <ol className="list-decimal list-inside space-y-1">
@@ -345,7 +425,7 @@ export default function MangaReader() {
             <div className="text-6xl mb-4 group-hover:scale-110 transition-transform">📚</div>
             <p className="text-white/80 text-lg font-medium mb-2">ارفع ملف PDF</p>
             <p className="text-white/40 text-sm">اسحب وأفلت أو اضغط للاختيار • عدد غير محدود من الصفحات</p>
-            <p className="text-white/30 text-xs mt-1">الوضع: {mode === "page-by-page" ? "صفحة بصفحة مع TTS وفيديو" : "ملخص شامل"} • اللغة: {language === "ar" ? "عربي" : "English"}</p>
+            <p className="text-white/30 text-xs mt-1">الوضع: {mode === "page-by-page" ? "صفحة بصفحة مع TTS وفيديو عالي الجودة" : "ملخص شامل"} • اللغة: {language === "ar" ? "عربي" : "English"}</p>
             <input ref={fileRef} type="file" accept=".pdf" className="hidden" onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])} />
             {state === "error" && <p className="mt-4 text-red-400 text-sm bg-red-500/10 rounded-lg px-4 py-2 inline-block">⚠️ {error}</p>}
           </div>
@@ -354,9 +434,9 @@ export default function MangaReader() {
         {state === "extracting" && (
           <div className="rounded-2xl bg-white/5 border border-white/10 p-10 text-center space-y-4">
             <div className="w-12 h-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin mx-auto" />
-            <p className="text-white/80 font-medium">⚙️ جاري استخراج الصفحات...</p>
-            <div className="max-w-xs mx-auto bg-white/10 rounded-full h-2">
-              <div className="bg-purple-500 h-2 rounded-full transition-all duration-300" style={{ width: `${extractProgress}%` }} />
+            <p className="text-white/80 font-medium">⚙️ جاري استخراج الصفحات بجودة عالية...</p>
+            <div className="max-w-xs mx-auto bg-white/10 rounded-full h-2.5">
+              <div className="bg-gradient-to-r from-purple-500 to-pink-500 h-2.5 rounded-full transition-all duration-300" style={{ width: `${extractProgress}%` }} />
             </div>
             <p className="text-white/40 text-sm">{extractProgress}%</p>
           </div>
@@ -365,11 +445,12 @@ export default function MangaReader() {
         {state === "analyzing" && (
           <div className="rounded-2xl bg-white/5 border border-white/10 p-10 text-center space-y-4">
             <div className="w-12 h-12 rounded-full border-4 border-pink-500 border-t-transparent animate-spin mx-auto" />
-            <p className="text-white/80 font-medium">🤖 Gemini يحلل ويكتب السكريبت...</p>
+            <p className="text-white/80 font-medium">🤖 Gemini يحلل الإطارات بترتيب دقيق...</p>
             {pageCount > 0 && (
-              <div>
-                <p className="text-white/40 text-sm">{pageCount} صفحة</p>
-                {pageCount > 15 && <p className="text-yellow-400/70 text-xs mt-1">سيتم المعالجة على دفعات من 15 صفحة</p>}
+              <div className="space-y-1">
+                <p className="text-white/40 text-sm">{pageCount} صفحة • {Math.ceil(pageCount / 15)} دفعة</p>
+                <p className="text-purple-300/70 text-xs">كل صفحة تُحلَّل منفردة لضمان دقة ترتيب الإطارات وقراءة النص</p>
+                {pageCount > 9 && <p className="text-yellow-400/70 text-xs">يعمل {Math.min(3, pageCount)} محللين Gemini بالتوازي لتسريع العملية</p>}
               </div>
             )}
           </div>
@@ -393,7 +474,13 @@ export default function MangaReader() {
                   </button>
                 )}
                 {!isAutoPlaying && (
-                  <button onClick={speaking ? stopSpeech : () => speakText(currentScriptPage?.narration ?? "")} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}>
+                  <button
+                    onClick={speaking
+                      ? stopSpeech
+                      : () => speakText(currentScriptPage?.narration ?? "", currentScriptPage?.duration ?? 5)
+                    }
+                    className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}
+                  >
                     {speaking ? "⏹" : "🔊"} {speaking ? "إيقاف" : "قراءة الصفحة"}
                   </button>
                 )}
@@ -402,11 +489,11 @@ export default function MangaReader() {
                   disabled={videoLoading}
                   className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
                 >
-                  {videoLoading ? (
-                    <><div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" /> جاري الإنشاء...</>
-                  ) : "🎬 تحميل فيديو"}
+                  {videoLoading
+                    ? <><div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" /> جاري الإنشاء...</>
+                    : "🎬 تحميل فيديو HD"}
                 </button>
-                <button onClick={() => { setState("idle"); setScript(null); setAllThumbs([]); setAllImages([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
+                <button onClick={() => { setState("idle"); setScript(null); setAllThumbs([]); setAllImages([]); setAllVideoImages([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
                   ملف جديد
                 </button>
               </div>
@@ -420,27 +507,33 @@ export default function MangaReader() {
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="relative rounded-2xl overflow-hidden bg-black border border-white/10 flex items-center justify-center min-h-[300px]">
+              <div className="relative rounded-2xl overflow-hidden bg-black border border-white/10 flex items-center justify-center min-h-[360px]">
                 {currentThumb ? (
-                  <img src={currentThumb} alt={`صفحة ${currentPage + 1}`} className="w-full h-auto max-h-[500px] object-contain" />
+                  <img src={currentThumb} alt={`صفحة ${currentPage + 1}`} className="w-full h-auto max-h-[560px] object-contain" />
                 ) : (
                   <div className="text-white/20 text-4xl">📄</div>
                 )}
-                {isAutoPlaying && speaking && (
-                  <div className="absolute bottom-3 left-3 right-3 bg-black/70 rounded-xl px-3 py-2 flex items-center gap-2">
-                    <div className="flex gap-0.5">
-                      {[0, 1, 2].map((i) => (
-                        <div key={i} className="w-1 bg-purple-400 rounded-full animate-bounce" style={{ height: "16px", animationDelay: `${i * 0.15}s` }} />
-                      ))}
-                    </div>
-                    <span className="text-xs text-white/80">جاري القراءة...</span>
+                {isAutoPlaying && (
+                  <div className="absolute bottom-3 left-3 right-3 bg-black/75 rounded-xl px-3 py-2 flex items-center gap-2">
+                    {speaking ? (
+                      <>
+                        <div className="flex gap-0.5 items-end">
+                          {[0, 1, 2, 3].map((i) => (
+                            <div key={i} className="w-1 bg-purple-400 rounded-full animate-bounce" style={{ height: `${8 + i * 4}px`, animationDelay: `${i * 0.12}s` }} />
+                          ))}
+                        </div>
+                        <span className="text-xs text-white/80">جاري القراءة...</span>
+                      </>
+                    ) : (
+                      <span className="text-xs text-white/50">⏳ انتظار الصفحة التالية...</span>
+                    )}
                   </div>
                 )}
               </div>
 
               <div className="rounded-2xl bg-gradient-to-br from-purple-900/30 to-pink-900/20 border border-purple-500/30 p-5 flex flex-col justify-between">
                 <div>
-                  <p className="text-xs text-purple-300 mb-2 font-medium">صفحة {currentPage + 1}</p>
+                  <p className="text-xs text-purple-300 mb-2 font-medium">📄 صفحة {currentPage + 1} — تحليل الإطارات</p>
                   <p className="text-white/90 leading-relaxed text-base" dir={language === "ar" ? "rtl" : "ltr"}>
                     {currentScriptPage?.narration ?? ""}
                   </p>
@@ -450,7 +543,7 @@ export default function MangaReader() {
                     ← السابق
                   </button>
                   <div className="flex items-center gap-1 flex-wrap justify-center">
-                    {script.script.slice(Math.max(0, currentPage - 3), currentPage + 4).map((_, relIdx) => {
+                    {script.script.slice(Math.max(0, currentPage - 3), currentPage + 5).map((_, relIdx) => {
                       const absIdx = Math.max(0, currentPage - 3) + relIdx;
                       return (
                         <button key={absIdx} onClick={() => goToPage(absIdx)} className={`w-2 h-2 rounded-full transition-all ${absIdx === currentPage ? "bg-purple-400 scale-125" : "bg-white/20 hover:bg-white/40"}`} />
@@ -467,10 +560,10 @@ export default function MangaReader() {
             {allThumbs.length > 1 && (
               <div>
                 <p className="text-white/40 text-xs mb-2">جميع الصفحات ({allThumbs.length})</p>
-                <div className="flex gap-2 overflow-x-auto pb-2">
+                <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin">
                   {allThumbs.map((t, i) => (
-                    <button key={i} onClick={() => goToPage(i)} className={`flex-shrink-0 rounded-lg overflow-hidden border-2 transition-all ${i === currentPage ? "border-purple-400 scale-105" : "border-white/10 hover:border-white/30"}`}>
-                      <img src={t} alt={`Page ${i + 1}`} className="h-20 w-auto object-cover" />
+                    <button key={i} onClick={() => goToPage(i)} className={`flex-shrink-0 rounded-lg overflow-hidden border-2 transition-all ${i === currentPage ? "border-purple-400 scale-105 shadow-lg shadow-purple-500/30" : "border-white/10 hover:border-white/30"}`}>
+                      <img src={t} alt={`Page ${i + 1}`} className="h-24 w-auto object-cover" />
                     </button>
                   ))}
                 </div>
@@ -484,10 +577,10 @@ export default function MangaReader() {
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h2 className="text-lg font-bold text-purple-300">ملخص القصة</h2>
               <div className="flex gap-2">
-                <button onClick={speaking ? stopSpeech : () => speakText(summary)} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}>
+                <button onClick={speaking ? stopSpeech : () => speakText(summary, Math.ceil(summary.length / 3))} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${speaking ? "bg-pink-600 hover:bg-pink-700" : "bg-purple-600 hover:bg-purple-700"}`}>
                   {speaking ? "⏹ إيقاف" : "🔊 اقرأ بصوت"}
                 </button>
-                <button onClick={() => { setState("idle"); setSummary(""); setAllThumbs([]); setAllImages([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
+                <button onClick={() => { setState("idle"); setSummary(""); setAllThumbs([]); setAllImages([]); setAllVideoImages([]); stopSpeech(); }} className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition-all">
                   ملف جديد
                 </button>
               </div>
@@ -496,8 +589,8 @@ export default function MangaReader() {
             <p className="text-white/30 text-xs">{pageCount} صفحة تم تحليلها</p>
             {allThumbs.length > 0 && (
               <div className="flex gap-2 overflow-x-auto pb-1 pt-2">
-                {allThumbs.slice(0, 10).map((t, i) => (
-                  <img key={i} src={t} alt={`Page ${i + 1}`} className="h-20 w-auto rounded-lg border border-white/10 flex-shrink-0 object-cover" />
+                {allThumbs.slice(0, 12).map((t, i) => (
+                  <img key={i} src={t} alt={`Page ${i + 1}`} className="h-24 w-auto rounded-lg border border-white/10 flex-shrink-0 object-cover" />
                 ))}
               </div>
             )}
