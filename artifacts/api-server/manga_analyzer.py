@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 
-
 BATCH_SIZE = 15
 
 
@@ -19,7 +18,6 @@ def main():
     if not images_b64:
         print(json.dumps({"error": "No images provided"}))
         sys.exit(1)
-
     if not psid:
         print(json.dumps({"error": "GEMINI_PSID not configured. Please add your cookies in the app settings."}))
         sys.exit(1)
@@ -31,31 +29,54 @@ async def analyze_batch(client, image_paths, batch_num, total_batches, language)
     n = len(image_paths)
     if language == "ar":
         if total_batches > 1:
-            prompt = (
-                f"أنا أعطيك {n} صفحة من المانغا (الجزء {batch_num} من {total_batches}). "
-                "اكتب ملخصاً قصيراً لما يحدث في هذه الصفحات (100 كلمة كحد أقصى). "
-                "اكتب الملخص باللغة العربية."
-            )
+            prompt = f"""أنت خبير محترف في تحليل المانجا والمانهوا.
+
+أمامك {n} صفحة (الجزء {batch_num} من {total_batches}).
+
+لكل صفحة، حلّل الإطارات بالترتيب: الوصف البصري، النص المكتوب حرفياً، شرح الأحداث.
+ثم اكتب ملخصاً قصيراً لهذه الصفحات (100 كلمة كحد أقصى) بالعربية الفصحى."""
         else:
-            prompt = (
-                f"أنا أعطيك تسلسلاً من {n} صفحة من المانغا. "
-                "اكتب لي ملخصاً قصيراً ومثيراً بأسلوب القصص (300 كلمة كحد أقصى). "
-                "لا تخترع أحداثاً، فقط لخص ما يحدث في الصفحات. "
-                "اكتب الملخص باللغة العربية."
-            )
+            prompt = f"""أنت خبير محترف في تحليل وقراءة صفحات المانجا والمانهوا (Manga/Manhua Analyst).
+
+أمامك {n} صفحة كاملة من المانهوا.
+
+مهمتك:
+1. تحليل كل صفحة وإطاراتها بالترتيب التصاعدي
+2. استخراج الوصف البصري لكل إطار (الشخصيات، الأجواء، المؤثرات)
+3. قراءة النص المكتوب حرفياً كما هو في كل إطار
+4. فهم الحبكة والأحداث بدقة
+
+بناءً على هذا التحليل الشامل، اكتب ملخصاً سردياً درامياً ومثيراً (300 كلمة كحد أقصى) بالعربية الفصحى يشمل:
+- الأحداث الرئيسية
+- الحوارات المهمة
+- تطور الشخصيات
+
+اكتب الملخص مباشرةً دون عناوين أو تنسيق إضافي."""
     else:
         if total_batches > 1:
-            prompt = (
-                f"I am giving you {n} manga pages (part {batch_num} of {total_batches}). "
-                "Write a brief summary of what happens in these pages (max 100 words). "
-            )
+            prompt = f"""You are an expert Manga/Manhua Analyst.
+
+You have {n} pages (part {batch_num} of {total_batches}).
+
+Analyze each page's panels in order (visual description, exact text, content explanation).
+Write a brief summary of these pages (max 100 words)."""
         else:
-            prompt = (
-                f"I am giving you a sequence of {n} pages from a manga. "
-                "Please write a SHORT, CONCISE summary of all the pages in a story-telling tone (MAXIMUM 300 WORDS). "
-                "I don't want you to invent new things, just summarize what is happening in the pages provided. "
-                "Make it engaging with direct quotes from intense moments."
-            )
+            prompt = f"""You are an expert Manga/Manhua Analyst.
+
+You have {n} manga pages.
+
+Your task:
+1. Analyze each page and its panels in ascending order
+2. Extract visual descriptions (characters, atmosphere, effects)
+3. Read ALL text verbatim as written in each panel
+4. Understand the plot and events precisely
+
+Based on this comprehensive analysis, write a dramatic narrative summary (max 300 words) that includes:
+- Main events
+- Key dialogue
+- Character development
+
+Write the summary directly without headings or extra formatting."""
 
     response = await client.generate_content(prompt, files=image_paths)
     return response.text if response and response.text else ""
@@ -65,7 +86,6 @@ async def analyze(images_b64, language, psid, psidts):
     from gemini_webapi import GeminiClient
 
     tmp_dir = tempfile.mkdtemp(prefix="manga_")
-
     try:
         all_image_paths = []
         for i, b64 in enumerate(images_b64):
@@ -87,27 +107,28 @@ async def analyze(images_b64, language, psid, psidts):
             text = await analyze_batch(client, batch_paths, batch_num, total_batches, language)
             summaries.append(text)
             if batch_num < total_batches:
-                await asyncio.sleep(2)
+                await asyncio.sleep(1)
 
         if total_batches > 1:
-            combined_parts = "\n\n".join(f"[الجزء {i+1}]\n{s}" if language == "ar" else f"[Part {i+1}]\n{s}" for i, s in enumerate(summaries))
-
+            combined_parts = "\n\n".join(
+                f"[الجزء {i+1}]\n{s}" if language == "ar" else f"[Part {i+1}]\n{s}"
+                for i, s in enumerate(summaries)
+            )
             combine_prompt = (
-                f"هذه ملخصات {total_batches} أجزاء من قصة مانغا. اكتب ملخصاً واحداً متماسكاً ودرامياً (300 كلمة كحد أقصى):\n\n{combined_parts}"
+                f"أنت خبير تحليل مانهوا. هذه ملخصات {total_batches} أجزاء. اكتب ملخصاً واحداً متماسكاً ودرامياً (300 كلمة كحد أقصى) بالعربية الفصحى:\n\n{combined_parts}"
                 if language == "ar"
-                else f"These are summaries of {total_batches} parts of a manga story. Write one cohesive dramatic summary (max 300 words):\n\n{combined_parts}"
+                else f"You are a manga analyst. These are summaries of {total_batches} parts. Write one cohesive dramatic summary (max 300 words):\n\n{combined_parts}"
             )
             combine_response = await client.generate_content(combine_prompt)
-            final_summary = combine_response.text if combine_response and combine_response.text else " ".join(summaries)
+            final_summary = combine_response.text if combine_response and combine_response.text else "\n".join(summaries)
         else:
             final_summary = summaries[0] if summaries else "Could not generate summary."
 
-        print(json.dumps({"summary": final_summary, "pageCount": total}))
+        print(json.dumps({"summary": final_summary, "pageCount": total}, ensure_ascii=False))
 
     except Exception as e:
-        print(json.dumps({"error": str(e)}))
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
         sys.exit(1)
-
     finally:
         import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)

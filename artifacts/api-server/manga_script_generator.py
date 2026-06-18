@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 
-
 BATCH_SIZE = 15
 
 
@@ -19,7 +18,6 @@ def main():
     if not images_b64:
         print(json.dumps({"error": "No images provided"}))
         sys.exit(1)
-
     if not psid:
         print(json.dumps({"error": "GEMINI_PSID not configured."}))
         sys.exit(1)
@@ -29,44 +27,64 @@ def main():
 
 async def process_batch(client, image_paths, page_offset, language):
     n = len(image_paths)
+    start = page_offset + 1
+    end = page_offset + n
+
     if language == "ar":
-        prompt = f"""أنا أعطيك {n} صفحة من المانغا (الصفحات من {page_offset + 1} إلى {page_offset + n}).
-أريد منك إنشاء سكريبت تعليق صوتي لفيديو.
-أعد JSON فقط بهذا الشكل بالضبط (لا تضف أي نص آخر):
+        prompt = f"""أنت خبير محترف في تحليل وقراءة صفحات المانجا والمانهوا (Manga/Manhua Analyst).
+
+أمامك {n} صفحة من المانهوا (الصفحات من {start} إلى {end}).
+
+لكل صفحة، قم بما يلي:
+- تحليل الإطارات (Panels) بالترتيب التصاعدي الدقيق بناءً على الأرقام الموجودة
+- استخراج الوصف البصري لكل إطار (الشخصيات، الخلفية، المؤثرات البصرية)
+- قراءة النص المكتوب داخل كل إطار حرفياً كما هو (فقاعات الحوار، صناديق النص، المؤثرات الصوتية)
+- شرح ما يحدث في كل إطار وربطه بالسياق
+
+بناءً على هذا التحليل الدقيق، اكتب تعليقاً صوتياً درامياً وشاملاً لكل صفحة يلخص أحداثها وحواراتها بأسلوب سردي مثير.
+
+أعد JSON فقط بهذا الشكل بالضبط (لا تضف أي نص قبله أو بعده):
 {{
-  "title": "اسم القصة أو الحلقة",
+  "title": "اسم القصة أو الفصل",
   "script": [
-    {{"page": {page_offset + 1}, "narration": "جملة قصيرة تصف ما يحدث في الصفحة", "duration": 5}},
-    {{"page": {page_offset + 2}, "narration": "...", "duration": 5}}
+    {{"page": {start}, "narration": "تعليق درامي يشمل الأحداث والحوار المهم", "duration": 6}},
+    {{"page": {start + 1}, "narration": "...", "duration": 6}}
   ]
 }}
 
-القواعد:
-- اكتب تعليقاً درامياً لكل صفحة (20-40 كلمة كحد أقصى)
-- duration هو عدد ثواني عرض الصفحة (بين 4 و 10)
-- ابدأ ترقيم الصفحات من {page_offset + 1}
-- يجب أن يكون عدد عناصر script مساوياً لعدد الصفحات ({n})
+تنبيهات:
+- يجب أن تحتوي قائمة script على {n} عنصراً بالضبط (واحد لكل صفحة)
+- ابدأ الترقيم من {start}
+- duration بين 4 و 10 ثوانٍ حسب كثافة المحتوى
 - اكتب بالعربية الفصحى
 - أعد JSON فقط"""
     else:
-        prompt = f"""I'm giving you {n} manga pages (pages {page_offset + 1} to {page_offset + n}).
-Create a dramatic narrator voiceover script for a video slideshow.
-Return ONLY valid JSON in this exact format (no extra text):
+        prompt = f"""You are an expert Manga/Manhua Analyst.
+
+You have {n} manga pages (pages {start} to {end}).
+
+For each page:
+- Analyze panels in ascending numerical order
+- Describe visual elements (characters, background, visual effects)
+- Extract ALL written text verbatim (speech bubbles, text boxes, sound effects)
+- Explain what happens and its connection to the overall scene
+
+Based on this detailed analysis, write a dramatic cinematic narration for each page that captures the events and key dialogue.
+
+Return ONLY valid JSON (no other text):
 {{
   "title": "Story or chapter name",
   "script": [
-    {{"page": {page_offset + 1}, "narration": "Short dramatic narration (max 30 words)", "duration": 5}},
-    {{"page": {page_offset + 2}, "narration": "...", "duration": 5}}
+    {{"page": {start}, "narration": "Dramatic narration including key events and dialogue", "duration": 6}},
+    {{"page": {start + 1}, "narration": "...", "duration": 6}}
   ]
 }}
 
 Rules:
-- Write cinematic, dramatic narration for EACH page
-- Keep each narration under 30 words
-- duration = seconds to show the page (4-10)
-- Start page numbering from {page_offset + 1}
-- The script array MUST contain exactly {n} entries
-- Return ONLY the JSON, nothing else"""
+- script array MUST have exactly {n} entries
+- Start page numbering from {start}
+- duration 4-10 seconds based on content density
+- Return ONLY JSON"""
 
     response = await client.generate_content(prompt, files=image_paths)
     raw = response.text if response and response.text else ""
@@ -74,11 +92,11 @@ Rules:
     json_start = raw.find("{")
     json_end = raw.rfind("}") + 1
     if json_start == -1 or json_end == 0:
-        raise ValueError(f"No JSON found in response for batch starting at page {page_offset + 1}")
+        raise ValueError(f"No JSON in response for batch pages {start}-{end}")
 
     result = json.loads(raw[json_start:json_end])
     if "script" not in result:
-        raise ValueError("Missing 'script' key in response")
+        raise ValueError("Missing 'script' key in Gemini response")
 
     return result
 
@@ -87,7 +105,6 @@ async def generate_script(images_b64, language, psid, psidts):
     from gemini_webapi import GeminiClient
 
     tmp_dir = tempfile.mkdtemp(prefix="manga_script_")
-
     try:
         all_image_paths = []
         for i, b64 in enumerate(images_b64):
@@ -101,10 +118,10 @@ async def generate_script(images_b64, language, psid, psidts):
         await client.init(timeout=30, auto_close=True, close_delay=300, auto_refresh=False)
 
         total = len(all_image_paths)
+        batches = [all_image_paths[i:i + BATCH_SIZE] for i in range(0, total, BATCH_SIZE)]
+
         combined_script = []
         combined_title = ""
-
-        batches = [all_image_paths[i:i + BATCH_SIZE] for i in range(0, total, BATCH_SIZE)]
 
         for batch_idx, batch_paths in enumerate(batches):
             page_offset = batch_idx * BATCH_SIZE
@@ -114,20 +131,17 @@ async def generate_script(images_b64, language, psid, psidts):
                 combined_title = result.get("title", "")
 
             for entry in result.get("script", []):
-                if "page" not in entry:
-                    entry["page"] = page_offset + len(combined_script) + 1
                 combined_script.append(entry)
 
             if batch_idx < len(batches) - 1:
-                await asyncio.sleep(2)
+                await asyncio.sleep(1)
 
         final = {"title": combined_title, "script": combined_script[:total]}
-        print(json.dumps(final))
+        print(json.dumps(final, ensure_ascii=False))
 
     except Exception as e:
-        print(json.dumps({"error": str(e)}))
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
         sys.exit(1)
-
     finally:
         import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)
