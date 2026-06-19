@@ -24,3 +24,9 @@ id = "0Ns2HUSCmMsZXE5_fACqc"
 uri = "file://إمبراطور_السحر_HD.mp4"
 type = "video"
 title = "إمبراطور السحر HD — 9.7 دقيقة بدقة 1080p"
+
+[[outputs]]
+id = "buAuSOAZZ2KMtNKxHOyl5"
+uri = "file://إمبراطور_السحر_panels_HD.mp4"
+type = "video"
+title = "إمبراطور السحر — 10.9 دقيقة بدقة 1080p — تحليل إطارات"
